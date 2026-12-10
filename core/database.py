@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -16,13 +17,40 @@ class Base(DeclarativeBase):
     """Base class for all SQLAlchemy ORM models."""
 
 
-def _normalize_async_database_url(url: str) -> str:
-    """Ensure Neon/PostgreSQL URLs use the asyncpg driver."""
-    if url.startswith("postgresql://"):
-        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    if url.startswith("postgres://"):
-        return url.replace("postgres://", "postgresql+asyncpg://", 1)
-    return url
+def normalize_async_database_url(url: str) -> str:
+    """Normalize Neon/PostgreSQL connection strings for SQLAlchemy + asyncpg.
+
+    Handles copied ``psql '...'`` wrappers and translates ``sslmode`` /
+    ``channel_binding`` query parameters into ``asyncpg``-compatible options.
+    """
+    cleaned = url.strip()
+    if cleaned.startswith("psql "):
+        cleaned = cleaned[5:].strip().strip("'\"")
+
+    if cleaned.startswith("postgresql://"):
+        cleaned = cleaned.replace("postgresql://", "postgresql+asyncpg://", 1)
+    elif cleaned.startswith("postgres://"):
+        cleaned = cleaned.replace("postgres://", "postgresql+asyncpg://", 1)
+
+    parsed = urlparse(cleaned)
+    query_params = []
+    has_ssl = False
+    for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+        if key == "channel_binding":
+            continue
+        if key == "sslmode":
+            if value and value != "disable":
+                query_params.append(("ssl", value))
+                has_ssl = True
+            continue
+        if key == "ssl":
+            has_ssl = True
+        query_params.append((key, value))
+
+    if not has_ssl and "neon.tech" in (parsed.hostname or ""):
+        query_params.append(("ssl", "require"))
+
+    return urlunparse(parsed._replace(query=urlencode(query_params)))
 
 
 _engine: AsyncEngine | None = None
@@ -37,7 +65,7 @@ def get_engine() -> AsyncEngine:
         if not settings.database_url:
             raise RuntimeError("DATABASE_URL is not configured.")
         _engine = create_async_engine(
-            _normalize_async_database_url(settings.database_url),
+            normalize_async_database_url(settings.database_url),
             echo=settings.debug,
             pool_pre_ping=True,
         )

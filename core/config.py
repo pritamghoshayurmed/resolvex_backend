@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     debug: bool = True
     api_v1_prefix: str = "/v1"
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000"]
+    default_org_id: str = "default-org"
 
     # Neon PostgreSQL
     database_url: str = ""
@@ -33,9 +34,16 @@ class Settings(BaseSettings):
     aws_region: str = "ap-south-1"
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
+    aws_session_token: str = ""
     s3_bucket: str = ""
     s3_vector_bucket: str = ""
     s3_vector_index: str = "resolvex-kb-chunks"
+
+    # RAG / Embeddings
+    embedding_model_id: str = "cohere.embed-v4:0"
+    embedding_dimensions: int = 1024
+    rag_chunk_size: int = 800
+    rag_chunk_overlap: int = 150
 
     # LiveKit
     livekit_url: str = ""

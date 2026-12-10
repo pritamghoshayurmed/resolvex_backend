@@ -4,6 +4,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from core.config import get_settings
 from core.database import check_database_health
+from rag.router import router as rag_router
 
 settings = get_settings()
 
@@ -20,6 +21,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(rag_router)
 
 
 @app.get("/health", tags=["system"])
