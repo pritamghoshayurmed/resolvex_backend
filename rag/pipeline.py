@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from core.config import Settings, get_settings
-from rag.embeddings import BaseEmbedder, BedrockCohereEmbedder
+from rag.embeddings import BaseEmbedder, create_embedder
 from rag.exceptions import DocumentParseError
 from rag.loaders import DocumentLoaderFactory
 from rag.schemas import KnowledgeSearchHit
@@ -44,9 +44,9 @@ class RAGPipeline:
 
     @property
     def embedder(self) -> BaseEmbedder:
-        """Lazily construct the default Bedrock Cohere embedder when needed."""
+        """Lazily construct the configured Bedrock embedder when needed."""
         if self._embedder is None:
-            self._embedder = BedrockCohereEmbedder(settings=self._settings)
+            self._embedder = create_embedder(settings=self._settings)
         return self._embedder
 
     @property

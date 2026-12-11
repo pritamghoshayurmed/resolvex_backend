@@ -91,6 +91,7 @@ class KnowledgeSearchRequest(BaseModel):
     """Query payload for semantic search against one or more knowledge bases."""
 
     query: str = Field(min_length=1, max_length=4000)
+    kb_ids: list[str] | None = None
     top_k: int = Field(default=5, ge=1, le=50)
     min_score: float = Field(default=0.0, ge=0.0, le=1.0)
 
@@ -111,4 +112,29 @@ class KnowledgeSearchResponse(BaseModel):
     """Response envelope for knowledge base search."""
 
     query: str
+    hits: list[KnowledgeSearchHit]
+
+
+class ChatTurn(BaseModel):
+    """Single message turn passed as conversation history to the RAG test chat."""
+
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=8000)
+
+
+class KnowledgeChatRequest(BaseModel):
+    """Request payload for the RAG test chat window."""
+
+    query: str = Field(min_length=1, max_length=4000)
+    kb_ids: list[str] | None = None
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+    top_k: int = Field(default=5, ge=1, le=20)
+    min_score: float = Field(default=0.2, ge=0.0, le=1.0)
+
+
+class KnowledgeChatResponse(BaseModel):
+    """Grounded answer and retrieved citations from the RAG test chat."""
+
+    answer: str
+    model: str
     hits: list[KnowledgeSearchHit]

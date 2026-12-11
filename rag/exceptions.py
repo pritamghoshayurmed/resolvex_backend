@@ -22,6 +22,10 @@ class StorageError(RAGError):
     """Raised when raw object storage operations fail."""
 
 
+class LLMError(RAGError):
+    """Raised when the OpenRouter LLM chat completion fails."""
+
+
 class KnowledgeBaseNotFoundError(RAGError):
     """Raised when a requested knowledge base does not exist in the organization."""
 

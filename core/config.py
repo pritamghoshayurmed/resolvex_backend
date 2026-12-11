@@ -39,11 +39,14 @@ class Settings(BaseSettings):
     s3_vector_bucket: str = ""
     s3_vector_index: str = "resolvex-kb-chunks"
 
-    # RAG / Embeddings
-    embedding_model_id: str = "cohere.embed-v4:0"
+    # RAG / Embeddings / OpenRouter LLM
+    embedding_model_id: str = "amazon.titan-embed-text-v2:0"
     embedding_dimensions: int = 1024
     rag_chunk_size: int = 800
     rag_chunk_overlap: int = 150
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    llm_model_id: str = ""
 
     # LiveKit
     livekit_url: str = ""

@@ -5,7 +5,8 @@ from unittest.mock import MagicMock
 import pytest
 from botocore.exceptions import ClientError
 
-from rag.embeddings import BedrockCohereEmbedder
+from core.config import Settings
+from rag.embeddings import BedrockCohereEmbedder, BedrockTitanEmbedder, create_embedder
 from rag.exceptions import EmbeddingError, StorageError, VectorStoreError
 from rag.schemas import DocumentChunk
 from rag.storage import S3ObjectStorage
@@ -98,6 +99,45 @@ def test_bedrock_cohere_embedder_validation_and_errors() -> None:
         embedder.embed_query("   ")
     with pytest.raises(EmbeddingError):
         embedder.embed_query("valid query")
+
+
+def test_bedrock_titan_embedder_and_factory() -> None:
+    mock_bedrock = MagicMock()
+
+    def fake_invoke(**kwargs: object) -> dict[str, object]:
+        body = json.loads(str(kwargs["body"]))
+        dim = body["dimensions"]
+        assert body["normalize"] is True
+        return {"body": BytesIO(json.dumps({"embedding": [0.1] * dim}).encode())}
+
+    mock_bedrock.invoke_model.side_effect = fake_invoke
+
+    embedder = BedrockTitanEmbedder(
+        model_id="amazon.titan-embed-text-v2:0",
+        dimension=1024,
+        client=mock_bedrock,
+    )
+    vecs = embedder.embed_documents(["doc one", "doc two"])
+    assert len(vecs) == 2
+    assert all(len(v) == 1024 for v in vecs)
+
+    q_vec = embedder.embed_query("warranty")
+    assert len(q_vec) == 1024
+    assert mock_bedrock.invoke_model.call_count == 3
+
+    titan_cfg = Settings(
+        embedding_model_id="amazon.titan-embed-text-v2:0",
+        aws_access_key_id="k",
+        aws_secret_access_key="s",
+    )
+    assert isinstance(create_embedder(titan_cfg), BedrockTitanEmbedder)
+
+    cohere_cfg = Settings(
+        embedding_model_id="global.cohere.embed-v4:0",
+        aws_access_key_id="k",
+        aws_secret_access_key="s",
+    )
+    assert isinstance(create_embedder(cohere_cfg), BedrockCohereEmbedder)
 
 
 def test_s3_vector_store_ensure_index_creates_missing_resources() -> None:

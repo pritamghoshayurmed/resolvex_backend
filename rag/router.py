@@ -6,6 +6,7 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     File,
+    Form,
     HTTPException,
     Query,
     Response,
@@ -21,6 +22,7 @@ from rag.exceptions import (
     DocumentParseError,
     EmbeddingError,
     KnowledgeBaseNotFoundError,
+    LLMError,
     RAGError,
     StorageError,
     UnsupportedFileTypeError,
@@ -30,6 +32,8 @@ from rag.schemas import (
     KnowledgeBaseCreate,
     KnowledgeBaseRead,
     KnowledgeBaseUpdate,
+    KnowledgeChatRequest,
+    KnowledgeChatResponse,
     KnowledgeDocumentRead,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
@@ -46,6 +50,7 @@ _ERROR_STATUS_MAP: dict[type[RAGError], int] = {
     StorageError: status.HTTP_502_BAD_GATEWAY,
     EmbeddingError: status.HTTP_502_BAD_GATEWAY,
     VectorStoreError: status.HTTP_502_BAD_GATEWAY,
+    LLMError: status.HTTP_502_BAD_GATEWAY,
 }
 
 
@@ -152,6 +157,8 @@ async def upload_document(
     org_id: OrgDep,
     service: ServiceDep,
     file: Annotated[UploadFile, File(...)],
+    title: Annotated[str | None, Form()] = None,
+    source_type: Annotated[str | None, Form()] = None,
     sync: Annotated[bool, Query(description="Run ingestion inline instead of in background")] = False,
 ) -> KnowledgeDocumentRead:
     """Upload a document (.pdf, .docx, .xls, .xlsx, .txt) and queue RAG indexing."""
@@ -166,6 +173,8 @@ async def upload_document(
             filename=filename,
             data=data,
             mime_type=file.content_type,
+            title=title,
+            source_type_override=source_type,
         )
     except RAGError as exc:
         raise _to_http_exception(exc) from exc
@@ -237,7 +246,7 @@ async def reindex_document(
 ) -> KnowledgeDocumentRead:
     """Re-download the raw file from S3 and re-index all chunks into S3 Vectors."""
     try:
-        doc, raw_bytes = await service.prepare_reindex(db, org_id=org_id, doc_id=doc_id)
+        doc, raw_bytes, filename = await service.prepare_reindex(db, org_id=org_id, doc_id=doc_id)
     except RAGError as exc:
         raise _to_http_exception(exc) from exc
 
@@ -245,7 +254,7 @@ async def reindex_document(
         await service.process_document_ingestion(
             doc_id=doc.id,
             org_id=org_id,
-            filename=doc.title,
+            filename=filename,
             data=raw_bytes,
             mime_type=doc.mime_type,
         )
@@ -255,7 +264,7 @@ async def reindex_document(
             service.process_document_ingestion,
             doc_id=doc.id,
             org_id=org_id,
-            filename=doc.title,
+            filename=filename,
             data=raw_bytes,
             mime_type=doc.mime_type,
         )
@@ -286,8 +295,23 @@ async def search_knowledge_base(
     org_id: OrgDep,
     service: ServiceDep,
 ) -> KnowledgeSearchResponse:
-    """Run semantic similarity search against a knowledge base."""
+    """Run semantic similarity search against one or more knowledge bases."""
     try:
         return await service.search_kb(db, org_id=org_id, kb_id=kb_id, payload=payload)
+    except RAGError as exc:
+        raise _to_http_exception(exc) from exc
+
+
+@router.post("/knowledge-bases/{kb_id}/chat", response_model=KnowledgeChatResponse)
+async def chat_knowledge_base(
+    kb_id: str,
+    payload: KnowledgeChatRequest,
+    db: DbDep,
+    org_id: OrgDep,
+    service: ServiceDep,
+) -> KnowledgeChatResponse:
+    """Run grounded RAG test chat using S3 Vectors retrieval and OpenRouter LLM."""
+    try:
+        return await service.chat_with_kb(db, org_id=org_id, kb_id=kb_id, payload=payload)
     except RAGError as exc:
         raise _to_http_exception(exc) from exc

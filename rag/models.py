@@ -33,7 +33,7 @@ class KnowledgeBase(Base):
     embedding_model: Mapped[str] = mapped_column(
         String(128),
         nullable=False,
-        default="cohere.embed-v4:0",
+        default="amazon.titan-embed-text-v2:0",
     )
     embedding_dimensions: Mapped[int] = mapped_column(
         Integer,

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import Settings, get_settings
 from core.database import get_session_factory
+from rag.chat import BaseChatLLM, RAGChatResponder
 from rag.exceptions import (
     DocumentNotFoundError,
     DocumentParseError,
@@ -22,6 +23,8 @@ from rag.schemas import (
     KnowledgeBaseCreate,
     KnowledgeBaseStatus,
     KnowledgeBaseUpdate,
+    KnowledgeChatRequest,
+    KnowledgeChatResponse,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
 )
@@ -36,6 +39,7 @@ class KnowledgeService:
         *,
         pipeline: RAGPipeline | None = None,
         storage: BaseObjectStorage | None = None,
+        llm: BaseChatLLM | None = None,
         session_factory: Callable[[], AsyncSession] | None = None,
         settings: Settings | None = None,
     ) -> None:
@@ -43,6 +47,8 @@ class KnowledgeService:
         self._settings = cfg
         self.pipeline = pipeline or RAGPipeline(settings=cfg)
         self._storage = storage
+        self._llm = llm
+        self._chat_responder: RAGChatResponder | None = None
         self._session_factory = session_factory
 
     @property
@@ -51,6 +57,17 @@ class KnowledgeService:
         if self._storage is None:
             self._storage = S3ObjectStorage(settings=self._settings)
         return self._storage
+
+    @property
+    def chat_responder(self) -> RAGChatResponder:
+        """Lazily construct the OpenRouter RAG chat responder."""
+        if self._chat_responder is None:
+            self._chat_responder = RAGChatResponder(
+                pipeline=self.pipeline,
+                llm=self._llm,
+                settings=self._settings,
+            )
+        return self._chat_responder
 
     def _get_session_factory(self) -> Callable[[], AsyncSession]:
         if self._session_factory is not None:
@@ -176,13 +193,18 @@ class KnowledgeService:
         filename: str,
         data: bytes,
         mime_type: str | None = None,
+        title: str | None = None,
+        source_type_override: str | None = None,
     ) -> KnowledgeDocument:
         """Validate uploaded bytes, store raw file in S3, and create a pending DB record."""
         await self.get_kb(db, org_id, kb_id)
         if not data:
             raise DocumentParseError(f"Uploaded file '{filename}' is empty.")
 
-        source_type = self.pipeline.validate_file(filename, mime_type=mime_type)
+        detected_type = self.pipeline.validate_file(filename, mime_type=mime_type)
+        doc_type = (source_type_override or "").strip().lower() or detected_type
+        doc_title = (title or "").strip() or Path(filename).name or filename
+
         doc_id = str(uuid4())
         object_key = self.storage.build_object_key(org_id, kb_id, doc_id, filename)
         source_uri = await self.storage.aupload_bytes(
@@ -195,8 +217,8 @@ class KnowledgeService:
             id=doc_id,
             org_id=org_id,
             kb_id=kb_id,
-            title=Path(filename).name or filename,
-            source_type=source_type,
+            title=doc_title[:255],
+            source_type=doc_type[:32],
             source_uri=source_uri,
             mime_type=mime_type,
             size_bytes=len(data),
@@ -248,7 +270,8 @@ class KnowledgeService:
                 await db.commit()
                 return
 
-            doc.source_type = result.source_type
+            if not doc.source_type:
+                doc.source_type = result.source_type
             doc.chunk_count = result.chunk_count
             doc.status = DocumentStatus.INDEXED.value
             doc.error = None
@@ -261,7 +284,7 @@ class KnowledgeService:
         *,
         org_id: str,
         doc_id: str,
-    ) -> tuple[KnowledgeDocument, bytes]:
+    ) -> tuple[KnowledgeDocument, bytes, str]:
         """Download raw file from S3, clear old vectors, and reset status to pending."""
         doc = await self.get_document(db, org_id, doc_id)
         if not doc.source_uri:
@@ -277,7 +300,8 @@ class KnowledgeService:
         doc.indexed_at = None
         await db.commit()
         await db.refresh(doc)
-        return doc, raw_bytes
+        filename = Path(doc.source_uri).name or doc.title
+        return doc, raw_bytes, filename
 
     async def delete_document(self, db: AsyncSession, org_id: str, doc_id: str) -> None:
         """Delete a document's vectors, raw S3 file, and Neon DB row."""
@@ -285,6 +309,25 @@ class KnowledgeService:
         await self._cleanup_external_artifacts(doc)
         await db.delete(doc)
         await db.commit()
+
+    async def _resolve_target_kb_ids(
+        self,
+        db: AsyncSession,
+        *,
+        org_id: str,
+        kb_id: str,
+        kb_ids: list[str] | None,
+    ) -> list[str]:
+        requested = list(dict.fromkeys(kb_ids)) if kb_ids else [kb_id]
+        stmt = select(KnowledgeBase.id).where(
+            KnowledgeBase.org_id == org_id,
+            KnowledgeBase.id.in_(requested),
+        )
+        found_ids = set((await db.execute(stmt)).scalars().all())
+        missing = [item for item in requested if item not in found_ids]
+        if missing:
+            raise KnowledgeBaseNotFoundError(f"Knowledge base '{missing[0]}' not found.")
+        return requested
 
     async def search_kb(
         self,
@@ -294,16 +337,45 @@ class KnowledgeService:
         kb_id: str,
         payload: KnowledgeSearchRequest,
     ) -> KnowledgeSearchResponse:
-        """Retrieve relevant chunks from a single knowledge base."""
-        await self.get_kb(db, org_id, kb_id)
+        """Retrieve relevant chunks from one or more knowledge bases."""
+        target_kb_ids = await self._resolve_target_kb_ids(
+            db,
+            org_id=org_id,
+            kb_id=kb_id,
+            kb_ids=payload.kb_ids,
+        )
         hits = await self.pipeline.aretrieve(
             query=payload.query,
             org_id=org_id,
-            kb_ids=[kb_id],
+            kb_ids=target_kb_ids,
             top_k=payload.top_k,
             min_score=payload.min_score,
         )
         return KnowledgeSearchResponse(query=payload.query, hits=hits)
+
+    async def chat_with_kb(
+        self,
+        db: AsyncSession,
+        *,
+        org_id: str,
+        kb_id: str,
+        payload: KnowledgeChatRequest,
+    ) -> KnowledgeChatResponse:
+        """Run grounded RAG test chat using S3 Vectors retrieval + OpenRouter LLM."""
+        target_kb_ids = await self._resolve_target_kb_ids(
+            db,
+            org_id=org_id,
+            kb_id=kb_id,
+            kb_ids=payload.kb_ids,
+        )
+        return await self.chat_responder.answer(
+            query=payload.query,
+            org_id=org_id,
+            kb_ids=target_kb_ids,
+            history=payload.history,
+            top_k=payload.top_k,
+            min_score=payload.min_score,
+        )
 
     async def _cleanup_external_artifacts(self, doc: KnowledgeDocument) -> None:
         if doc.chunk_count > 0:

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from core.config import Settings
 from core.database import Base, get_db
 from main import app
+from rag.chat import BaseChatLLM
 from rag.embeddings import BaseEmbedder
 from rag.pipeline import RAGPipeline
 from rag.router import get_knowledge_service
@@ -146,6 +147,25 @@ class InMemoryVectorStore(BaseVectorStore):
             self.records.pop(key, None)
 
 
+class FakeChatLLM(BaseChatLLM):
+    def __init__(self) -> None:
+        self.last_messages: list[dict[str, str]] = []
+
+    @property
+    def model_id(self) -> str:
+        return "meta/muse-ember-1.1:free"
+
+    async def agenerate(
+        self,
+        messages: Sequence[dict[str, str]],
+        *,
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+    ) -> str:
+        self.last_messages = [dict(m) for m in messages]
+        return "According to [1] Warranty Guide, manufacturing defects are covered for 2 years."
+
+
 @pytest.mark.asyncio
 async def test_rag_pipeline_ingest_retrieve_and_delete() -> None:
     store = InMemoryVectorStore()
@@ -207,9 +227,11 @@ async def test_rag_api_end_to_end_lifecycle() -> None:
         vector_store=store,
         settings=Settings(rag_chunk_size=100, rag_chunk_overlap=20),
     )
+    fake_llm = FakeChatLLM()
     service = KnowledgeService(
         pipeline=pipeline,
         storage=storage,
+        llm=fake_llm,
         session_factory=session_factory,
         settings=Settings(embedding_model_id="cohere.embed-v4:0", embedding_dimensions=4),
     )
@@ -268,7 +290,7 @@ async def test_rag_api_end_to_end_lifecycle() -> None:
             # 4. Search KB
             search_resp = await client.post(
                 f"/v1/knowledge-bases/{kb_id}/search",
-                json={"query": "warranty coverage", "top_k": 3, "min_score": 0.5},
+                json={"query": "warranty coverage", "kb_ids": [kb_id], "top_k": 3, "min_score": 0.5},
                 headers=headers,
             )
             assert search_resp.status_code == 200
@@ -276,6 +298,19 @@ async def test_rag_api_end_to_end_lifecycle() -> None:
             assert len(hits) == 1
             assert "Warranty policy" in hits[0]["text"]
             assert hits[0]["document_id"] == doc_id
+
+            # 4b. Test RAG Chat endpoint
+            chat_resp = await client.post(
+                f"/v1/knowledge-bases/{kb_id}/chat",
+                json={"query": "How long is the warranty?", "kb_ids": [kb_id]},
+                headers=headers,
+            )
+            assert chat_resp.status_code == 200
+            chat_data = chat_resp.json()
+            assert chat_data["model"] == "meta/muse-ember-1.1:free"
+            assert "2 years" in chat_data["answer"]
+            assert len(chat_data["hits"]) == 1
+            assert "Warranty policy" in fake_llm.last_messages[0]["content"]
 
             # 5. Cross-tenant isolation: another org cannot read or search this KB
             forbidden_get = await client.get(

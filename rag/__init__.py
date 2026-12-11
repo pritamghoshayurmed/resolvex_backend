@@ -1,11 +1,18 @@
 """Modular OOP RAG pipeline (loaders, splitters, embeddings, S3 Vectors store)."""
 
-from rag.embeddings import BaseEmbedder, BedrockCohereEmbedder
+from rag.chat import BaseChatLLM, OpenRouterChatClient, RAGChatResponder
+from rag.embeddings import (
+    BaseEmbedder,
+    BedrockCohereEmbedder,
+    BedrockTitanEmbedder,
+    create_embedder,
+)
 from rag.exceptions import (
     DocumentNotFoundError,
     DocumentParseError,
     EmbeddingError,
     KnowledgeBaseNotFoundError,
+    LLMError,
     RAGError,
     StorageError,
     UnsupportedFileTypeError,
@@ -22,12 +29,15 @@ from rag.loaders import (
 from rag.pipeline import IngestionResult, RAGPipeline
 from rag.router import router
 from rag.schemas import (
+    ChatTurn,
     DocumentChunk,
     DocumentStatus,
     KnowledgeBaseCreate,
     KnowledgeBaseRead,
     KnowledgeBaseStatus,
     KnowledgeBaseUpdate,
+    KnowledgeChatRequest,
+    KnowledgeChatResponse,
     KnowledgeDocumentRead,
     KnowledgeSearchHit,
     KnowledgeSearchRequest,
@@ -40,12 +50,15 @@ from rag.storage import BaseObjectStorage, S3ObjectStorage
 from rag.vector_store import BaseVectorStore, S3VectorStore
 
 __all__ = [
+    "BaseChatLLM",
     "BaseDocumentLoader",
     "BaseEmbedder",
     "BaseObjectStorage",
     "BaseTextSplitter",
     "BaseVectorStore",
     "BedrockCohereEmbedder",
+    "BedrockTitanEmbedder",
+    "ChatTurn",
     "DocumentChunk",
     "DocumentLoaderFactory",
     "DocumentNotFoundError",
@@ -60,13 +73,18 @@ __all__ = [
     "KnowledgeBaseRead",
     "KnowledgeBaseStatus",
     "KnowledgeBaseUpdate",
+    "KnowledgeChatRequest",
+    "KnowledgeChatResponse",
     "KnowledgeDocumentRead",
     "KnowledgeSearchHit",
     "KnowledgeSearchRequest",
     "KnowledgeSearchResponse",
     "KnowledgeService",
+    "LLMError",
     "LoadedSection",
+    "OpenRouterChatClient",
     "PdfLoader",
+    "RAGChatResponder",
     "RAGError",
     "RAGPipeline",
     "RecursiveTextSplitter",
@@ -76,5 +94,6 @@ __all__ = [
     "TextLoader",
     "UnsupportedFileTypeError",
     "VectorStoreError",
+    "create_embedder",
     "router",
 ]
